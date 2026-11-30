@@ -1,13 +1,14 @@
 """Animated profile banner: a penalty-area scene in perspective, three takes in a loop. Before each kick,
 several possible shots are sampled and drawn, as a generative model would. Take 1: the planted foot
-slips and the player lands on his back. Take 2: an air shot, a spin, and he sits down. Take 3: top corner.
+slips and the player lands on his back. Take 2: he dribbles past a defender, who slides the wrong way,
+then blazes the shot over the bar. Take 3: off the post. Take 4: top corner.
 
 Usage: python scripts/banner.py assets
 """
 import math, sys
 import numpy as np
 
-W, H, T, NF = 880, 240, 18.0, 180
+W, H, NF = 880, 240, 240
 rng = np.random.default_rng(4)
 
 # ---------- camera ----------
@@ -42,8 +43,8 @@ def net(bulge=0.0, at=(2.6, 2.0)):
     segs.append(path([(-GW, GH, 0), back(-GW, GH)])); segs.append(path([(GW, GH, 0), back(GW, GH)]))
     return "".join(segs)
 
-# ---------- three takes: a slip, an air shot, then the real goal ----------
-TAKE = 6.0; T = 3 * TAKE
+# ---------- four takes: a slip, a shot over the bar, the post, then the real goal ----------
+NT = 4; TAKE = 6.0; T = NT * TAKE
 BALL0 = np.array([-3.0, 0.11, 17.5])
 TARGET = np.array([2.9, 2.05, -0.2])
 R_RUN0, R_KICK = 0.5, 3.0            # times inside a take
@@ -55,11 +56,18 @@ SAMPLES = [((-2.6, 0.5, -0.2), -2.5, 1.0), ((4.6, 1.4, -0.2), 2.0, 1.6), ((0.4, 
            ((-3.1, 2.0, -0.2), -1.5, 2.0), (tuple(TARGET), 3.2, 2.2)]
 shots = [shot(np.array(t), c, l) for t, c, l in SAMPLES]
 REAL = shots[-1]
+BALL1 = None   # set below, once FWD and SIDE exist
+POST_HIT = np.array([GW - 0.12, 1.25, 0.1])
+POST_SHOT = shot(POST_HIT, 1.8, 1.0)
 
 START = BALL0 + np.array([-3.2, 0, 7.0])
 FWD = BALL0 - START; FWD[1] = 0; FWD /= np.linalg.norm(FWD)
 SIDE = np.cross([0, 1, 0], FWD)
 UP = np.array([0.0, 1.0, 0.0])
+BALL1 = BALL0 + SIDE * 1.7 + FWD * 0.6          # where the dribble takes the ball
+DEF0 = BALL0 + FWD * 0.9                        # the defender
+OVER = lambda u: bezier(BALL1, (BALL1 + np.array([-0.4, 3.6, -7.0])) / 2 + np.array([0, 1.9, 0]), np.array([-0.4, 3.6, -7.0]), np.atleast_1d(u))
+POST_BACK = lambda u: bezier(POST_HIT, POST_HIT + np.array([1.2, 1.4, 3.0]), POST_HIT + np.array([2.6, -1.14, 7.5]), np.atleast_1d(u))
 
 def local_pose(run_ph, running, kick, arms_up=0.0, legs_up=0.0, sit=0.0):
     """Joints in the body frame (side, up, forward), feet near y = 0."""
@@ -98,20 +106,18 @@ def to_world(p, root, yaw=0.0, tilt=0.0, pivot_y=0.0):
     return root + x * SIDE + y * UP + z * FWD
 
 def ease(u): u = min(max(u, 0), 1); return u * u * (3 - 2 * u)
-def runup_root(t):
-    plant = BALL0 - FWD * 0.55 - SIDE * 0.35
+def runup_root(t, ball=None):
+    plant = (BALL0 if ball is None else ball) - FWD * 0.55 - SIDE * 0.35
     u = ease((t - R_RUN0) / (R_KICK - R_RUN0)) * 0.3 + min(max((t - R_RUN0) / (R_KICK - R_RUN0), 0), 1) * 0.7
     return START + (plant - START) * u
 
 def state(t):
     """Skeleton (bones, joints, head) and ball position at global time t."""
-    take, tl = int(t // TAKE) % 3, t % TAKE
+    take, tl = int(t // TAKE) % NT, t % TAKE
     ph = 2 * math.pi * 1.7 * (tl - R_RUN0)
     running = R_RUN0 < tl < R_KICK - 0.25
     root = runup_root(tl); ball = BALL0.copy()
     kick = 0.0; yaw = tilt = 0.0; arms = legs = sit = 0.0; pivot = 0.0
-    if take == 2 and 1.2 < tl < R_KICK - 0.2:                         # (take 3 is clean) nothing special
-        pass
     if tl > R_KICK - 0.35 and tl <= R_KICK: kick = -1.0 * (tl - (R_KICK - 0.35)) / 0.35
     if take == 0:   # the planted foot slips: he falls on his back, legs up; the ball trickles away
         if tl > R_KICK - 0.15:
@@ -122,15 +128,33 @@ def state(t):
             ball = BALL0 + FWD * 1.4 * ease((tl - R_KICK) / 2.0) + SIDE * 0.3 * ease((tl - R_KICK) / 2.0)
             if tl > R_KICK + 1.2:   # little kick of the legs on the ground
                 legs += 0.15 * math.sin(2 * math.pi * 3 * (tl - R_KICK))
-    elif take == 1:  # dribble, then an air shot: the foot goes over the ball, he spins and sits down
-        if tl < R_KICK - 0.6:
-            ball = BALL0 + FWD * 0.0
+    elif take == 1:  # runs with the ball, pushes it past the defender, then blazes it over the bar
+        root = runup_root(tl, BALL1)
+        T_CUT = 2.0
+        if tl < T_CUT:                                   # ball at his feet
+            ball = START + (BALL0 - FWD * 0.9 - START) * ease((tl - R_RUN0) / (T_CUT - R_RUN0)) + FWD * 0.45
+            ball[1] = 0.11
+        elif tl < R_KICK:                                # the touch past the defender
+            a = BALL0 - FWD * 0.9 + FWD * 0.45; a[1] = 0.11
+            ball = a + (BALL1 - a) * ease((tl - T_CUT) / 0.7)
+        else:
+            ball = BALL1.copy()
         if tl > R_KICK:
-            u = min(1, (tl - R_KICK) / 0.25); kick = -1.0 + 2.6 * u
-            v = ease((tl - R_KICK - 0.15) / 0.9)
-            yaw = 2 * math.pi * 1.25 * v; sit = ease((tl - R_KICK - 0.7) / 0.5)
-            kick *= (1 - sit); root = runup_root(R_KICK) + FWD * 0.7 * v
-        ball = BALL0 + SIDE * 0.04 * math.sin(2 * math.pi * 2 * tl) * (tl > R_KICK)   # the ball wobbles, untouched
+            u = min(1, (tl - R_KICK) / 0.18); kick = -1.0 + 2.6 * u
+            kick = kick * max(0, 1 - (tl - R_KICK - 0.5) / 0.8) if tl > R_KICK + 0.5 else kick
+            tilt = -0.35 * ease((tl - R_KICK) / 0.3) * (1 - ease((tl - R_KICK - 0.8) / 0.5))   # leaning back: that is why
+            root = runup_root(R_KICK, BALL1) + FWD * 0.4 * ease((tl - R_KICK) / 0.6)
+            ball = OVER(min(1, (tl - R_KICK) / 1.4))[0]
+            arms = 0.55 * ease((tl - R_KICK - 1.1) / 0.3)                                     # hands on the head
+    elif take == 2:  # a clean strike, off the post, back into play; he drops to his knees
+        if tl > R_KICK:
+            T_HIT = R_KICK + 0.9
+            u = min(1, (tl - R_KICK) / 0.18); kick = -1.0 + 2.4 * u
+            kick = kick * max(0, 1 - (tl - R_KICK - 0.5) / 0.8) if tl > R_KICK + 0.5 else kick
+            root = runup_root(R_KICK) + FWD * 0.4 * ease((tl - R_KICK) / 0.6)
+            ball = POST_SHOT((tl - R_KICK) / 0.9)[0] if tl < T_HIT else POST_BACK(min(1, (tl - T_HIT) / 1.3))[0]
+            arms = 0.55 * ease((tl - T_HIT - 0.1) / 0.3)
+            sit = 0.55 * ease((tl - T_HIT - 0.7) / 0.5)
     else:            # the real shot, top corner, then a celebration
         T_GOAL = R_KICK + 1.3
         if tl > R_KICK:
@@ -145,7 +169,14 @@ def state(t):
                 root = root + UP * hop
     bones, joints, head = local_pose(ph, running, kick, arms, legs, sit)
     W_ = lambda p: to_world(p, root, yaw, tilt, pivot)
-    return [(W_(a), W_(b)) for a, b in bones], [W_(j) for j in joints], W_(head), ball, take
+    # defender: faces the player, then slides the wrong way and stays down
+    v = ease((tl - 2.0) / 0.5) if take == 1 else 0.0
+    dyaw = math.pi + 0.5 * math.pi * v
+    droot = DEF0 - SIDE * 1.6 * ease((tl - 2.0) / 0.8) if take == 1 else DEF0
+    db, dj, dh = local_pose(0.0, False, 0.0, 0.0, 0.5 * v, 0.0)
+    D_ = lambda p: to_world(p, droot, dyaw, 1.25 * v, 0.0)
+    return ([(W_(a), W_(b)) for a, b in bones], [W_(j) for j in joints], W_(head), ball, take,
+            [(D_(a), D_(b)) for a, b in db], D_(dh))
 
 def fmt(v): return f"{v:.1f}"
 def anim(attr, vals, extra=""): return f'<animate attributeName="{attr}" dur="{T:.0f}s" repeatCount="indefinite" values="{";".join(vals)}"{extra}/>'
@@ -168,7 +199,7 @@ def build(theme):
     o.append(f'<circle cx="{spot[0]:.1f}" cy="{spot[1]:.1f}" r="1.6" fill="{pitch}" opacity=".6"/>')
     # net, bulging when the ball arrives
     nets = [net(0.0), net(0.0), net(0.9), net(0.25), net(0.0), net(0.0)]
-    TG = 2 * TAKE + R_KICK + 1.3; tk = [0, TG - 0.05, TG + 0.15, TG + 0.5, TG + 0.9, T]
+    TG = 3 * TAKE + R_KICK + 1.3; tk = [0, TG - 0.05, TG + 0.15, TG + 0.5, TG + 0.9, T]
     o.append(f'<path d="{nets[0]}" fill="none" stroke="{pitch}" stroke-width=".6" opacity=".45">'
              f'<animate attributeName="d" dur="{T:.0f}s" repeatCount="indefinite" keyTimes="{";".join(f"{a / T:.4f}" for a in tk)}" values="{";".join(nets)}"/></path>')
     o.append(f'<path d="{goal_front}" fill="none" stroke="{fg}" stroke-width="2.2" stroke-linejoin="round" opacity=".9"/>')
@@ -177,9 +208,9 @@ def build(theme):
     for i, sh_ in enumerate(shots):
         d = path(sh_(u)); last = i == len(shots) - 1; col = samples[i % len(samples)]
         pairs = [(0, 0)]
-        for k in range(3):
+        for k in range(NT):
             t0 = k * TAKE + 1.3 + 0.28 * i; kk = k * TAKE + R_KICK
-            keep = .9 if (k == 2 and last) else .15
+            keep = .9 if (k == NT - 1 and last) else .15
             pairs += [(t0, 0), (t0 + .2, .8), (kk, .8), (kk + .4, keep), (k * TAKE + 5.4, 0)]
         pairs.append((T, 0))
         o.append(f'<path d="{d}" fill="none" stroke="{col}" stroke-width="1.2" stroke-dasharray="1 4" stroke-linecap="round" opacity="0">' + kt(pairs, "opacity") + "</path>")
@@ -187,20 +218,30 @@ def build(theme):
         o.append(f'<circle cx="{e[0]:.1f}" cy="{e[1]:.1f}" r="2.4" fill="{col}" opacity="0">' + kt(pairs, "opacity") + "</circle>")
     # the actual path of the ball in take 3, in gold
     o.append(f'<path d="{path(REAL(u))}" fill="none" stroke="{real}" stroke-width="1.8" stroke-dasharray="1 4" stroke-linecap="round" opacity="0">'
-             + kt([(0, 0), (2 * TAKE + R_KICK, 0), (2 * TAKE + R_KICK + .3, .95), (2 * TAKE + 5.3, .6), (2 * TAKE + 5.7, 0), (T, 0)], "opacity") + "</path>")
+             + kt([(0, 0), (3 * TAKE + R_KICK, 0), (3 * TAKE + R_KICK + .3, .95), (3 * TAKE + 5.3, .6), (3 * TAKE + 5.7, 0), (T, 0)], "opacity") + "</path>")
     # player and ball
-    bv, jv, hx, hy, bx, by, br, sx, sy = [], [], [], [], [], [], [], [], []
+    bv, jv, hx, hy, bx, by, br, sx, sy, dv, dx, dy = [], [], [], [], [], [], [], [], [], [], [], []
     for t in times:
-        bones, joints, head, ball, _ = state(t)
+        bones, joints, head, ball, _, dbones, dhead = state(t)
+        dv.append("".join("M{:.1f} {:.1f}L{:.1f} {:.1f}".format(*proj(a)[0], *proj(b)[0]) for a, b in dbones))
+        d_ = proj(dhead)[0]; dx.append(fmt(d_[0])); dy.append(fmt(d_[1]))
         bv.append("".join("M{:.1f} {:.1f}L{:.1f} {:.1f}".format(*proj(a)[0], *proj(b)[0]) for a, b in bones))
         jv.append("".join("M{:.1f} {:.1f}h0".format(*proj(j)[0]) for j in joints))
         h = proj(head)[0]; hx.append(fmt(h[0])); hy.append(fmt(h[1]))
         q = proj(ball)[0]; g = proj(ball * np.array([1, 0, 1]))[0]; z = (ball - EYE) @ fw
         bx.append(fmt(q[0])); by.append(fmt(q[1])); br.append(fmt(max(1.6, 0.11 * F / z))); sx.append(fmt(g[0])); sy.append(fmt(g[1]))
     op = []
-    for k in range(3):
+    for k in range(NT):
         op += [(k * TAKE, 0), (k * TAKE + .3, 1), (k * TAKE + 5.6, 1), (k * TAKE + 5.95, 0)]
     op.append((T, 0))
+    dop = [(0, 0), (TAKE, 0), (TAKE + .3, 1), (TAKE + 5.6, 1), (TAKE + 5.95, 0), (T, 0)]
+    o.append(f'<g opacity="0">{kt(dop, "opacity")}<path d="{dv[0]}" stroke="{mut}" stroke-width="2.4" stroke-linecap="round" fill="none">{anim("d", dv)}</path>'
+             f'<circle r="4.6" fill="none" stroke="{mut}" stroke-width="2" cx="{dx[0]}" cy="{dy[0]}">{anim("cx", dx)}{anim("cy", dy)}</circle></g>')
+    # the post rings
+    ph_ = proj(POST_HIT)[0]; th_ = 2 * TAKE + R_KICK + 0.9
+    rays = "".join(f'M{ph_[0] + 6 * math.cos(a):.1f} {ph_[1] + 6 * math.sin(a):.1f}l{7 * math.cos(a):.1f} {7 * math.sin(a):.1f}' for a in np.linspace(-2.4, 0.9, 5))
+    ring = [(0, 0), (th_, 0), (th_ + .05, 1), (th_ + .6, 1), (th_ + .9, 0), (T, 0)]
+    o.append(f'<path d="{rays}" stroke="{real}" stroke-width="1.6" stroke-linecap="round" opacity="0">{kt(ring, "opacity")}</path>')
     o.append(f'<g filter="url(#glow)">{kt(op, "opacity")}<path d="{bv[0]}" stroke="{body}" stroke-width="2.6" stroke-linecap="round" fill="none">{anim("d", bv)}</path>'
              f'<circle r="5" fill="none" stroke="{body}" stroke-width="2.2" cx="{hx[0]}" cy="{hy[0]}">{anim("cx", hx)}{anim("cy", hy)}</circle></g>')
     o.append(f'<path d="{jv[0]}" stroke="{joint}" stroke-width="3" stroke-linecap="round">{anim("d", jv)}{kt(op, "opacity")}</path>')
@@ -214,4 +255,4 @@ def build(theme):
     return "".join(o)
 
 for th in ("dark", "light"):
-    open(f"{sys.argv[1]}/banner-foot-{th}.svg", "w").write(build(th))
+    open(f"{sys.argv[1]}/banner-foot2-{th}.svg", "w").write(build(th))

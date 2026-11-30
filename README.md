@@ -1,7 +1,7 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-foot-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/banner-foot-light.svg">
-  <img src="assets/banner-foot-light.svg" width="100%" alt="Ahmadou Aidara, École des Ponts and MVA. Generative models and 3D/4D vision. A player runs up to a penalty kick while possible shots are sampled: he slips, then misses the ball, then scores in the top corner.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-foot2-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/banner-foot2-light.svg">
+  <img src="assets/banner-foot2-light.svg" width="100%" alt="Ahmadou Aidara, École des Ponts and MVA. Generative models and 3D/4D vision. A player runs up to a penalty kick while possible shots are sampled: he slips, dribbles past a defender and shoots over the bar, hits the post, then scores in the top corner.">
 </picture>
 
 <!-- Links (CV, LinkedIn, email) go here once provided. -->
