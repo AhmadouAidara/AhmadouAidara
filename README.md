@@ -1,7 +1,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg">
-  <img src="assets/banner-light.svg" width="100%" alt="Ahmadou Aidara, École des Ponts and MVA. Generative models and 3D/4D vision.">
+  <img src="assets/banner-light.svg" width="100%" alt="Ahmadou Aidara, École des Ponts and MVA. Generative models and 3D/4D vision. As far back as I can remember, I always wanted to transport mass optimally.">
 </picture>
 
 <!-- Links (CV, LinkedIn, email) go here once provided. -->

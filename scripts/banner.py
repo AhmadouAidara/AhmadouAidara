@@ -1,139 +1,97 @@
-"""Animated profile banner: a reconstructed point cloud, input cameras and a moving object with point tracks.
+"""Animated profile banner: Gaussian noise carried onto a reconstructed 3D scene by an optimal transport map
+(McCann displacement interpolation), seen by a slowly orbiting camera.
 
 Usage: python scripts/banner.py assets
 """
 import math, random, sys
-random.seed(7)
-W,H=880,240; T=12.0; NF=40
-def rot_y(p,a):
-    x,y,z=p; c,s=math.cos(a),math.sin(a); return (c*x+s*z,y,-s*x+c*z)
-def rot_x(p,a):
-    x,y,z=p; c,s=math.cos(a),math.sin(a); return (x,c*y-s*z,s*y+c*z)
-def rot_axis(p,k,a):
-    # Rodrigues
-    kx,ky,kz=k; x,y,z=p; c,s=math.cos(a),math.sin(a); d=kx*x+ky*y+kz*z
-    cx,cy,cz=ky*z-kz*y,kz*x-kx*z,kx*y-ky*x
-    return (x*c+cx*s+kx*d*(1-c), y*c+cy*s+ky*d*(1-c), z*c+cz*s+kz*d*(1-c))
-TARGET=(0.0,0.7,-0.2); DIST=9.0; ELEV=math.radians(27); CX,CY=655,112; F=470
-def cam(t):
-    return math.radians(28)*math.sin(2*math.pi*t/T)
-def proj(p,t):
-    q=(p[0]-TARGET[0],p[1]-TARGET[1],p[2]-TARGET[2])
-    q=rot_y(q,-cam(t)); q=rot_x(q,-ELEV)
-    z=DIST-q[2]
-    return (CX+F*q[0]/z, CY-F*q[1]/z, z)
-# --- static scene
-static=[]
-for _ in range(200):  # floor
-    static.append((random.uniform(-2.8,2.8),random.gauss(0,0.008),random.uniform(-2.2,1.8)))
-def box(c,sz,n):
-    out=[]
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+
+random.seed(7); rng = np.random.default_rng(3)
+W, H, T, NF = 880, 240, 14.0, 56
+
+# ---------- target: a small reconstructed scene ----------
+def box(c, sz, n):
+    out = []
     for _ in range(n):
-        f=random.randrange(5); u,v=random.random(),random.random()
-        sx,sy,sz_=sz
-        if f==0: p=(u*sx,sy,v*sz_)
-        elif f==1: p=(0,u*sy,v*sz_)
-        elif f==2: p=(sx,u*sy,v*sz_)
-        elif f==3: p=(u*sx,v*sy,0)
-        else: p=(u*sx,v*sy,sz_)
-        out.append((c[0]+p[0],c[1]+p[1],c[2]+p[2]))
+        f = random.randrange(5); u, v = random.random(), random.random(); sx, sy, sz_ = sz
+        p = [(u*sx, sy, v*sz_), (0, u*sy, v*sz_), (sx, u*sy, v*sz_), (u*sx, v*sy, 0), (u*sx, v*sy, sz_)][f]
+        out.append((c[0]+p[0], c[1]+p[1], c[2]+p[2]))
     return out
-static+=box((-2.5,0,-1.9),(1.1,1.0,0.8),260)
-static+=box((-2.1,1.0,-1.75),(0.5,0.45,0.5),90)
-static+=box((1.3,0,0.9),(0.6,0.5,0.6),110)
-for _ in range(170):  # pillar
-    a=random.uniform(0,2*math.pi); y=random.uniform(0,1.9)
-    static.append((2.2+0.28*math.cos(a),y,-1.3+0.28*math.sin(a)))
-for _ in range(120):  # back wall, sparse
-    static.append((random.uniform(-2.8,2.8),random.uniform(0,2.0),-2.2+random.gauss(0,0.01)))
-# camera frustums (input views), static in world
-frust=[]
-for i,a in enumerate([-1.1,-0.55,0.0,0.55,1.1]):
-    c=(2.6*math.sin(a),0.95,2.3*math.cos(a)+0.4)
-    # look at origin
-    fw=(-c[0],0.45-c[1],-c[2]); n=math.sqrt(sum(v*v for v in fw)); fw=tuple(v/n for v in fw)
-    up=(0,1,0); rt=(fw[1]*up[2]-fw[2]*up[1],fw[2]*up[0]-fw[0]*up[2],fw[0]*up[1]-fw[1]*up[0]); n=math.sqrt(sum(v*v for v in rt)); rt=tuple(v/n for v in rt)
-    u2=(rt[1]*fw[2]-rt[2]*fw[1],rt[2]*fw[0]-rt[0]*fw[2],rt[0]*fw[1]-rt[1]*fw[0])
-    d=0.26; w=0.18; h=0.12
-    corners=[tuple(c[j]+d*fw[j]+sx*w*rt[j]+sy*h*u2[j] for j in range(3)) for sx,sy in [(-1,-1),(1,-1),(1,1),(-1,1)]]
-    frust.append((c,corners))
-# dynamic ball
-R=0.42; sphere=[]
-ga=math.pi*(3-math.sqrt(5))
-for i in range(90):
-    y=1-2*(i+0.5)/90; r=math.sqrt(1-y*y); th=ga*i
-    sphere.append((R*r*math.cos(th),R*y,R*r*math.sin(th)))
-AX=(0.35,0.8,0.48); n=math.sqrt(sum(v*v for v in AX)); AX=tuple(v/n for v in AX)
-def ball_center(t):
-    s=2*math.pi*t/T
-    return (-0.1+1.25*math.cos(s), R+0.35*abs(math.sin(2*s)), 0.2+0.75*math.sin(s))
-def ball_pts(t):
-    c=ball_center(t); a=-2*math.pi*3*t/T
-    return [tuple(c[j]+q[j] for j in range(3)) for q in (rot_axis(p,AX,a) for p in sphere)]
-tracked=list(range(5,90,15))
-times=[T*k/NF for k in range(NF+1)]
-def fmt(v): return f"{v:.1f}"
-def fi(v): return f"{round(v)}"
-def pts_path(P,t):
-    return "".join(f"M{fi(x)} {fi(y)}h0" for x,y,_ in (proj(p,t) for p in P))
-def anim(attr,vals,extra=""):
-    return f'<animate attributeName="{attr}" dur="{T:.0f}s" repeatCount="indefinite"{extra} values="{";".join(vals)}"/>'
+scene = []
+scene += [(random.uniform(-2.8, 2.8), 0.0, random.uniform(-2.2, 1.8)) for _ in range(190)]
+scene += box((-2.5, 0, -1.9), (1.1, 1.0, 0.8), 150)
+scene += box((-2.1, 1.0, -1.75), (0.5, 0.45, 0.5), 50)
+scene += box((1.1, 0, 0.7), (0.6, 0.5, 0.6), 70)
+for _ in range(100):
+    a = random.uniform(0, 2*math.pi); scene.append((2.2+0.28*math.cos(a), random.uniform(0, 1.9), -1.3+0.28*math.sin(a)))
+scene += [(random.uniform(-2.8, 2.8), random.uniform(0, 2.0), -2.2) for _ in range(90)]
+Y = np.array(scene); N = len(Y)
+# ---------- source: Gaussian noise ----------
+X = rng.normal(size=(N, 3)) * np.array([0.8, 0.45, 0.7]) + np.array([0.0, 1.0, -0.2])
+# ---------- OT map between the two empirical measures (squared Euclidean cost) ----------
+C = ((X[:, None, :] - Y[None, :, :])**2).sum(-1)
+r, c = linear_sum_assignment(C); TY = Y[c[np.argsort(r)]]
+
+# ---------- camera ----------
+TARGET = np.array([0.0, 0.75, -0.2]); DIST, ELEV, CX, CY, F = 9.0, math.radians(26), 655, 112, 470
+def proj(P, t):
+    a = math.radians(28) * math.sin(2*math.pi*t/T)
+    q = P - TARGET
+    x = math.cos(-a)*q[:, 0] + math.sin(-a)*q[:, 2]; z = -math.sin(-a)*q[:, 0] + math.cos(-a)*q[:, 2]; y = q[:, 1]
+    y, z = math.cos(-ELEV)*y - math.sin(-ELEV)*z, math.sin(-ELEV)*y + math.cos(-ELEV)*z
+    d = DIST - z
+    return np.stack([CX + F*x/d, CY - F*y/d], 1)
+
+# ---------- timeline: noise, transport, scene, transport back ----------
+def ease(u): u = min(max(u, 0), 1); return u*u*(3-2*u)
+def s_of(t):
+    p = t / T
+    if p < .10: return 0.0
+    if p < .40: return ease((p-.10)/.30)
+    if p < .78: return 1.0
+    if p < .96: return 1 - ease((p-.78)/.18)
+    return 0.0
+times = [T*k/NF for k in range(NF+1)]
+
+# colour by position along the first principal axis of the noise, so the map is visible
+order = np.argsort(np.argsort(X[:, 0])); grp = (order * 3) // N
+lines = rng.choice(N, 46, replace=False)
+
+def fi(v): return str(int(round(v)))
+def anim(attr, vals): return f'<animate attributeName="{attr}" dur="{T:.0f}s" repeatCount="indefinite" values="{";".join(vals)}"/>'
+
 def build(theme):
-    if theme=="dark":
-        bg,fg,mut,pt,acc,acc2="#0d1117","#e6edf3","#8b949e","#8b949e","#58a6ff","#79c0ff"
+    if theme == "dark":
+        bg, fg, mut, cols, acc = "#0d1117", "#e6edf3", "#8b949e", ["#388bfd", "#79c0ff", "#d2a8ff"], "#58a6ff"
     else:
-        bg,fg,mut,pt,acc,acc2="#ffffff","#1f2328","#59636e","#59636e","#0969da","#218bff"
-    o=[f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="t"><title id="t">Ahmadou Aidara. Generative models and 3D/4D vision.</title>']
-    o.append(f'<defs><linearGradient id="fl" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".44" stop-color="#fff" stop-opacity="0"/><stop offset=".54" stop-color="#fff"/><stop offset=".93" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><linearGradient id="fv" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".15" stop-color="#fff"/><stop offset=".85" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="mk" maskUnits="userSpaceOnUse" x="0" y="0" width="{W}" height="{H}"><rect width="{W}" height="{H}" fill="url(#fl)"/></mask><clipPath id="cl"><rect width="{W}" height="{H}" rx="12"/></clipPath></defs>')
+        bg, fg, mut, cols, acc = "#ffffff", "#1f2328", "#59636e", ["#0969da", "#54aeff", "#8250df"], "#0969da"
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="t"><title id="t">Ahmadou Aidara. Generative models and 3D/4D vision. As far back as I can remember, I always wanted to transport mass optimally.</title>']
+    o.append(f'<defs><linearGradient id="fl" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/><stop offset=".56" stop-color="#fff"/><stop offset=".94" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="mk" maskUnits="userSpaceOnUse" x="0" y="0" width="{W}" height="{H}"><rect width="{W}" height="{H}" fill="url(#fl)"/></mask><clipPath id="cl"><rect width="{W}" height="{H}" rx="12"/></clipPath></defs>')
     o.append(f'<rect width="{W}" height="{H}" rx="12" fill="{bg}"/><g clip-path="url(#cl)"><g mask="url(#mk)">')
-    # static points in depth buckets (by world z)
-    buckets=[[],[],[]]
-    for p in static:
-        b=0 if p[2]<-1.0 else (1 if p[2]<0.6 else 2)
-        buckets[b].append(p)
-    for b,op,sw in zip(buckets,[.35,.55,.8],[1.6,1.9,2.2]):
-        vals=[pts_path(b,t) for t in times]
-        o.append(f'<path d="{vals[0]}" stroke="{pt}" stroke-width="{sw}" stroke-linecap="round" opacity="{op}">{anim("d",vals)}</path>')
-    # frustums
-    for c,cs in frust:
-        vals=[]
-        for t in times:
-            P=[proj(c,t)]+[proj(q,t) for q in cs]
-            s="".join(f"M{fmt(P[0][0])} {fmt(P[0][1])}L{fmt(P[i][0])} {fmt(P[i][1])}" for i in range(1,5))
-            s+=f"M{fmt(P[1][0])} {fmt(P[1][1])}"+"".join(f"L{fmt(P[i][0])} {fmt(P[i][1])}" for i in (2,3,4))+"Z"
-            vals.append(s)
-        o.append(f'<path d="{vals[0]}" fill="none" stroke="{mut}" stroke-width="1" stroke-linejoin="round" opacity=".7">{anim("d",vals)}</path>')
-    # shadow of ball
-    sh=[]
+    frames = []
     for t in times:
-        c=ball_center(t); x,y,_=proj((c[0],0,c[2]),t); sh.append((x,y,c[1]))
-    o.append(f'<ellipse cx="{fmt(sh[0][0])}" cy="{fmt(sh[0][1])}" rx="22" ry="5" fill="{mut}" opacity=".25">{anim("cx",[fmt(s[0]) for s in sh])}{anim("cy",[fmt(s[1]) for s in sh])}{anim("rx",[fmt(26-14*(s[2]-R)) for s in sh])}</ellipse>')
-    # trails of tracked points: last 7 frames
-    K=5; dt=T/NF
-    tv=[]
-    for t in times:
-        s=""
-        for i in tracked:
-            P=[proj(ball_pts(t-k*dt)[i],t) for k in range(K)]
-            s+=f"M{fmt(P[0][0])} {fmt(P[0][1])}"+"".join(f"L{fmt(x)} {fmt(y)}" for x,y,_ in P[1:])
-        tv.append(s)
-    o.append(f'<path d="{tv[0]}" fill="none" stroke="{acc}" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round" opacity=".55">{anim("d",tv)}</path>')
-    # dynamic points: split front/back hemisphere relative to camera for depth
-    fv,bv=[],[]
-    for t in times:
-        P=[proj(p,t) for p in ball_pts(t)]; zc=proj(ball_center(t),t)[2]
-        fv.append("".join(f"M{fmt(x)} {fmt(y)}h0" for x,y,z in P if z<=zc))
-        bv.append("".join(f"M{fmt(x)} {fmt(y)}h0" for x,y,z in P if z>zc))
-    o.append(f'<path d="{bv[0]}" stroke="{acc}" stroke-width="2.2" stroke-linecap="round" opacity=".45">{anim("d",bv)}</path>')
-    o.append(f'<path d="{fv[0]}" stroke="{acc2}" stroke-width="2.8" stroke-linecap="round">{anim("d",fv)}</path>')
+        s = s_of(t); P = (1-s)*X + s*TY
+        frames.append((s, proj(P, t), proj(X, t)))
+    # coupling segments: from the source sample to its current position, visible while moving
+    lv, lo = [], []
+    for s, P2, X2 in frames:
+        lv.append("".join(f"M{fi(X2[i,0])} {fi(X2[i,1])}L{fi(P2[i,0])} {fi(P2[i,1])}" for i in lines))
+        lo.append(f"{0.55*math.sin(math.pi*s):.2f}")
+    o.append(f'<path d="{lv[0]}" stroke="{mut}" stroke-width=".7" opacity="0">{anim("d", lv)}{anim("opacity", lo)}</path>')
+    for g in range(3):
+        idx = np.where(grp == g)[0]
+        vals = ["".join(f"M{fi(P2[i,0])} {fi(P2[i,1])}h0" for i in idx) for _, P2, _ in frames]
+        o.append(f'<path d="{vals[0]}" stroke="{cols[g]}" stroke-width="2" stroke-linecap="round" opacity=".85">{anim("d", vals)}</path>')
     o.append('</g></g>')
-    # text
-    font="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif"
-    o.append(f'<g font-family="{font}"><text x="44" y="104" fill="{fg}" font-size="34" font-weight="600" letter-spacing="-.5">Ahmadou Aidara</text>')
-    o.append(f'<text x="46" y="136" fill="{mut}" font-size="15">École des Ponts · MVA, ENS Paris-Saclay</text>')
-    o.append(f'<text x="46" y="160" fill="{acc}" font-size="15">Generative models · 3D/4D vision</text></g>')
+    font = "-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif"
+    serif = "'Iowan Old Style',Charter,Georgia,serif"
+    o.append(f'<g font-family="{font}"><text x="44" y="82" fill="{fg}" font-size="34" font-weight="600" letter-spacing="-.5">Ahmadou Aidara</text>')
+    o.append(f'<text x="46" y="112" fill="{mut}" font-size="15">École des Ponts · MVA, ENS Paris-Saclay</text>')
+    o.append(f'<text x="46" y="135" fill="{acc}" font-size="15">Generative models · 3D/4D vision</text></g>')
+    o.append(f'<g font-family="{serif}" font-style="italic" font-size="13.5" fill="{mut}"><text x="46" y="174">“As far back as I can remember,</text><text x="46" y="192">I always wanted to transport mass optimally.”</text></g>')
     o.append('</svg>')
     return "".join(o)
-out=sys.argv[1]
-for th in ("dark","light"):
-    open(f"{out}/banner-{th}.svg","w").write(build(th))
+
+for th in ("dark", "light"):
+    open(f"{sys.argv[1]}/banner-{th}.svg", "w").write(build(th))
