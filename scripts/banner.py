@@ -1,109 +1,217 @@
-"""Animated profile banner: Azur, in blue, is carried across the sea by an optimal transport plan
-(squared Euclidean cost, McCann displacement interpolation) and becomes Asmar, in amber, then travels back.
+"""Animated profile banner: a penalty-area scene in perspective, three takes in a loop. Before each kick,
+several possible shots are sampled and drawn, as a generative model would. Take 1: the planted foot
+slips and the player lands on his back. Take 2: an air shot, a spin, and he sits down. Take 3: top corner.
 
 Usage: python scripts/banner.py assets
 """
 import math, sys
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
-rng = np.random.default_rng(11)
-W, H, T, NF, N = 880, 240, 14.0, 70, 520
+W, H, T, NF = 880, 240, 18.0, 180
+rng = np.random.default_rng(4)
 
-# ---------- two full bodies facing each other across the sea, each reaching out to the other ----------
-def seg_dist(P, a, b):
-    a, b = np.asarray(a, float), np.asarray(b, float); d = b - a
-    if d @ d == 0: return np.linalg.norm(P - a, axis=1)
-    u = np.clip(((P - a) @ d) / (d @ d), 0, 1)
-    return np.linalg.norm(P - (a + u[:, None] * d), axis=1)
-def body(cx, f, cape, n):
-    """Filled silhouette standing on y=196, facing right if f=+1, built from capsules and a tunic."""
-    def p(x, y): return (cx + f * x, y)
-    caps = [(p(0, 66), p(0, 66), 11), (p(0, 78), p(0, 88), 5), (p(0, 92), p(0, 126), 13),
-            (p(4, 94), p(32, 104), 4.5), (p(32, 104), p(50, 100), 4),          # arm reaching out
-            (p(-4, 94), p(-12, 118), 4.5), (p(-12, 118), p(-8, 138), 4),       # other arm
-            (p(4, 134), p(12, 164), 6), (p(12, 164), p(16, 192), 5),           # legs, one step forward
-            (p(-4, 134), p(-9, 164), 6), (p(-9, 164), p(-12, 192), 5),
-            (p(16, 194), p(26, 194), 2.5), (p(-12, 194), p(-2, 194), 2.5)]
-    if cape: caps += [(p(-9, 90), p(-28, 140), 6), (p(-28, 140), p(-40, 170), 5)]
-    tunic = np.array([p(-13, 116), p(13, 116), p(21, 150), p(-21, 150)])
-    out, total = [], 0
-    while total < n:
-        P = rng.uniform((cx - 60, 50), (cx + 60, 200), size=(4000, 2)); m = np.zeros(len(P), bool)
-        for a, b, r in caps: m |= seg_dist(P, a, b) <= r
-        inside = np.ones(len(P), bool)
-        for i in range(4):
-            e0, e1 = tunic[i], tunic[(i + 1) % 4]
-            cr = (e1[0] - e0[0]) * (P[:, 1] - e0[1]) - (e1[1] - e0[1]) * (P[:, 0] - e0[0])
-            inside &= cr * f >= 0
-        m |= inside; out.append(P[m]); total += m.sum()
-    return np.vstack(out)[:n]
-AZ, AS = 545.0, 770.0
-X = body(AZ, +1, False, N); Y = body(AS, -1, True, N)
+# ---------- camera ----------
+EYE = np.array([-27.0, 7.0, 27.0]); LOOK = np.array([-1.0, 0.8, 9.5]); F, CX, CY = 740, 625, 110
+fw = LOOK - EYE; fw /= np.linalg.norm(fw)
+rt = np.cross(fw, [0, 1, 0]); rt /= np.linalg.norm(rt); up = np.cross(rt, fw)
+def proj(P):
+    P = np.atleast_2d(np.asarray(P, float)) - EYE
+    x, y, z = P @ rt, P @ up, P @ fw
+    return np.stack([CX + F * x / z, CY - F * y / z], 1)
+def path(P, close=False):
+    Q = proj(P); s = f"M{Q[0,0]:.1f} {Q[0,1]:.1f}" + "".join(f"L{q[0]:.1f} {q[1]:.1f}" for q in Q[1:])
+    return s + ("Z" if close else "")
 
-# ---------- OT plan between the two empirical measures ----------
-C = ((X[:, None, :] - Y[None, :, :]) ** 2).sum(-1)
-r, c = linear_sum_assignment(C); TY = Y[c[np.argsort(r)]]
+# ---------- pitch markings (metres; goal line z = 0, goal centred on x = 0) ----------
+def rect(x0, x1, z0, z1): return [(x0, 0, z0), (x1, 0, z0), (x1, 0, z1), (x0, 0, z1)]
+arc = [(9.15 * math.sin(a), 0, 11 + 9.15 * math.cos(a)) for a in np.linspace(-0.927, 0.927, 24)]
+lines = [path([(-30, 0, 0), (30, 0, 0)]), path(rect(-20.16, 20.16, 0, 16.5)), path(rect(-9.16, 9.16, 0, 5.5)), path(arc)]
+spot = proj([(0, 0, 11)])[0]
+GW, GH, GD = 3.66, 2.44, 1.8
+goal_front = path([(-GW, 0, 0), (-GW, GH, 0), (GW, GH, 0), (GW, 0, 0)])
+def net(bulge=0.0, at=(2.6, 2.0)):
+    """Back and side netting; `bulge` pushes the back net out around the point where the ball hits."""
+    segs = []
+    def back(x, y):
+        d = math.exp(-((x - at[0]) ** 2 + (y - at[1]) ** 2) / 1.2)
+        return (x, y, -GD - bulge * d)
+    for x in np.linspace(-GW, GW, 13): segs.append(path([back(x, y) for y in np.linspace(0, GH, 7)]))
+    for y in np.linspace(0, GH, 7): segs.append(path([back(x, y) for x in np.linspace(-GW, GW, 13)]))
+    for sx in (-GW, GW):
+        segs.append(path([(sx, GH, 0), back(sx, GH), back(sx, 0), (sx, 0, 0)]))
+    segs.append(path([(-GW, GH, 0), back(-GW, GH)])); segs.append(path([(GW, GH, 0), back(GW, GH)]))
+    return "".join(segs)
 
-def ease(x): x = min(max(x, 0), 1); return x * x * (3 - 2 * x)
-def s_of(t):
-    p = t / T
-    if p < .10: return 0.0
-    if p < .42: return ease((p - .10) / .32)
-    if p < .78: return 1.0
-    if p < .97: return 1 - ease((p - .78) / .19)
-    return 0.0
-times = [T * k / NF for k in range(NF + 1)]
-# small arc so the particles cross like spray above the sea, not in straight lines
-lift = np.sin(math.pi * 1.0) * 0
-def pos(s, t):
-    P = (1 - s) * X + s * TY
-    P[:, 1] -= 30 * math.sin(math.pi * s) * (0.6 + 0.4 * np.cos(X[:, 0] / 17))   # an arc over the sea
-    return P
+# ---------- three takes: a slip, an air shot, then the real goal ----------
+TAKE = 6.0; T = 3 * TAKE
+BALL0 = np.array([-3.0, 0.11, 17.5])
+TARGET = np.array([2.9, 2.05, -0.2])
+R_RUN0, R_KICK = 0.5, 3.0            # times inside a take
+def bezier(a, c, b, u): return ((1 - u) ** 2)[:, None] * a + (2 * u * (1 - u))[:, None] * c + (u ** 2)[:, None] * b
+def shot(target, curl, lift):
+    c = (BALL0 + target) / 2 + np.array([curl, lift, 0])
+    return lambda u: bezier(BALL0, c, target, np.atleast_1d(u))
+SAMPLES = [((-2.6, 0.5, -0.2), -2.5, 1.0), ((4.6, 1.4, -0.2), 2.0, 1.6), ((0.4, 3.3, -0.2), 0.5, 2.6),
+           ((-3.1, 2.0, -0.2), -1.5, 2.0), (tuple(TARGET), 3.2, 2.2)]
+shots = [shot(np.array(t), c, l) for t, c, l in SAMPLES]
+REAL = shots[-1]
 
-def lerp_col(a, b, s):
-    a = [int(a[i:i + 2], 16) for i in (1, 3, 5)]; b = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
-    return "#" + "".join(f"{round(x + (y - x) * s):02x}" for x, y in zip(a, b))
-def fi(v): return str(int(round(v)))
-def anim(attr, vals): return f'<animate attributeName="{attr}" dur="{T:.0f}s" repeatCount="indefinite" values="{";".join(vals)}"/>'
-grp = (np.argsort(np.argsort(X[:, 1])) * 3) // N
+START = BALL0 + np.array([-3.2, 0, 7.0])
+FWD = BALL0 - START; FWD[1] = 0; FWD /= np.linalg.norm(FWD)
+SIDE = np.cross([0, 1, 0], FWD)
+UP = np.array([0.0, 1.0, 0.0])
+
+def local_pose(run_ph, running, kick, arms_up=0.0, legs_up=0.0, sit=0.0):
+    """Joints in the body frame (side, up, forward), feet near y = 0."""
+    sw = 0.55 * math.sin(run_ph) if running else 0.0
+    hip = np.array([0, 0.95 + (0.05 * abs(math.sin(run_ph)) if running else 0) - 0.5 * sit, 0])
+    def leg(sg, ang, bend):
+        h = hip + np.array([0.11 * sg, 0, 0])
+        k = h + 0.47 * np.array([0, -math.cos(ang), math.sin(ang)])
+        a2 = ang - bend; an = k + 0.47 * np.array([0, -math.cos(a2), math.sin(a2)])
+        return h, k, an, an + np.array([0, 0, 0.16])
+    lang = -sw - 0.15 * (kick != 0) + legs_up * 1.3 + sit * 1.4
+    rang = sw + kick + legs_up * 1.5 + sit * 1.4
+    L = leg(+1, lang, (0.5 * max(0, -math.sin(run_ph)) if running else 0.2) + sit * 1.6)
+    Rg = leg(-1, rang, (0.6 * max(0, math.sin(run_ph)) if running else 0.9 * max(0, -kick) + 0.1) + sit * 1.6)
+    neck = hip + np.array([0, 0.55, 0.12 * (1 - sit)]); head = neck + np.array([0, 0.22, 0.04])
+    def arm(sg, ang, raise_):
+        sh = neck + np.array([0.19 * sg, -0.05, 0])
+        a = ang * (1 - raise_) + math.pi * 0.95 * raise_
+        e = sh + 0.3 * np.array([0.12 * sg + 0.2 * raise_ * sg, -math.cos(a), math.sin(a) * (1 - raise_)])
+        w = e + 0.28 * np.array([0.1 * sg, -math.cos(a + 0.5 * (1 - raise_)), math.sin(a + 0.6) * (1 - raise_)])
+        return sh, e, w
+    out_ = 0.0 if running else 0.9
+    AL = arm(+1, (sw if running else -0.3) , arms_up); AR = arm(-1, (-sw if running else out_), arms_up)
+    bones = [(hip, neck), (neck, head)] + [(L[i], L[i + 1]) for i in range(3)] + [(Rg[i], Rg[i + 1]) for i in range(3)] + \
+            [(L[0], Rg[0])] + [(AL[i], AL[i + 1]) for i in range(2)] + [(AR[i], AR[i + 1]) for i in range(2)] + [(AL[0], AR[0])]
+    joints = [neck, hip, L[1], L[2], Rg[1], Rg[2], AL[1], AL[2], AR[1], AR[2]]
+    return bones, joints, head
+
+def to_world(p, root, yaw=0.0, tilt=0.0, pivot_y=0.0):
+    """Tilt backwards about the side axis (around a pivot at height pivot_y), then yaw, then place."""
+    x, y, z = p; y -= pivot_y
+    y, z = y * math.cos(tilt) + z * math.sin(tilt), -y * math.sin(tilt) + z * math.cos(tilt)
+    y += pivot_y
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    x, z = c * x + s_ * z, -s_ * x + c * z
+    return root + x * SIDE + y * UP + z * FWD
+
+def ease(u): u = min(max(u, 0), 1); return u * u * (3 - 2 * u)
+def runup_root(t):
+    plant = BALL0 - FWD * 0.55 - SIDE * 0.35
+    u = ease((t - R_RUN0) / (R_KICK - R_RUN0)) * 0.3 + min(max((t - R_RUN0) / (R_KICK - R_RUN0), 0), 1) * 0.7
+    return START + (plant - START) * u
+
+def state(t):
+    """Skeleton (bones, joints, head) and ball position at global time t."""
+    take, tl = int(t // TAKE) % 3, t % TAKE
+    ph = 2 * math.pi * 1.7 * (tl - R_RUN0)
+    running = R_RUN0 < tl < R_KICK - 0.25
+    root = runup_root(tl); ball = BALL0.copy()
+    kick = 0.0; yaw = tilt = 0.0; arms = legs = sit = 0.0; pivot = 0.0
+    if take == 2 and 1.2 < tl < R_KICK - 0.2:                         # (take 3 is clean) nothing special
+        pass
+    if tl > R_KICK - 0.35 and tl <= R_KICK: kick = -1.0 * (tl - (R_KICK - 0.35)) / 0.35
+    if take == 0:   # the planted foot slips: he falls on his back, legs up; the ball trickles away
+        if tl > R_KICK - 0.15:
+            u = ease((tl - (R_KICK - 0.15)) / 0.45)
+            tilt = 1.4 * u; legs = 0.55 * u; arms = 0.6 * u; pivot = 0.0
+            root = runup_root(R_KICK - 0.15) + FWD * 0.5 * u
+            kick = -0.2
+            ball = BALL0 + FWD * 1.4 * ease((tl - R_KICK) / 2.0) + SIDE * 0.3 * ease((tl - R_KICK) / 2.0)
+            if tl > R_KICK + 1.2:   # little kick of the legs on the ground
+                legs += 0.15 * math.sin(2 * math.pi * 3 * (tl - R_KICK))
+    elif take == 1:  # dribble, then an air shot: the foot goes over the ball, he spins and sits down
+        if tl < R_KICK - 0.6:
+            ball = BALL0 + FWD * 0.0
+        if tl > R_KICK:
+            u = min(1, (tl - R_KICK) / 0.25); kick = -1.0 + 2.6 * u
+            v = ease((tl - R_KICK - 0.15) / 0.9)
+            yaw = 2 * math.pi * 1.25 * v; sit = ease((tl - R_KICK - 0.7) / 0.5)
+            kick *= (1 - sit); root = runup_root(R_KICK) + FWD * 0.7 * v
+        ball = BALL0 + SIDE * 0.04 * math.sin(2 * math.pi * 2 * tl) * (tl > R_KICK)   # the ball wobbles, untouched
+    else:            # the real shot, top corner, then a celebration
+        T_GOAL = R_KICK + 1.3
+        if tl > R_KICK:
+            u = min(1, (tl - R_KICK) / 0.18); kick = -1.0 + 2.4 * u
+            kick = kick * max(0, 1 - (tl - R_KICK - 0.5) / 0.8) if tl > R_KICK + 0.5 else kick
+            root = runup_root(R_KICK) + FWD * 0.4 * ease((tl - R_KICK) / 0.6)
+            if tl < T_GOAL: ball = REAL((tl - R_KICK) / (T_GOAL - R_KICK))[0]
+            else:
+                dr = min(1, (tl - T_GOAL) / 0.9); ball = TARGET + np.array([0, -1.9 * dr * dr, -0.7 * min(1, (tl - T_GOAL) / 0.3)])
+            if tl > T_GOAL:
+                arms = ease((tl - T_GOAL) / 0.3); hop = 0.18 * abs(math.sin(2 * math.pi * 1.6 * (tl - T_GOAL)))
+                root = root + UP * hop
+    bones, joints, head = local_pose(ph, running, kick, arms, legs, sit)
+    W_ = lambda p: to_world(p, root, yaw, tilt, pivot)
+    return [(W_(a), W_(b)) for a, b in bones], [W_(j) for j in joints], W_(head), ball, take
+
+def fmt(v): return f"{v:.1f}"
+def anim(attr, vals, extra=""): return f'<animate attributeName="{attr}" dur="{T:.0f}s" repeatCount="indefinite" values="{";".join(vals)}"{extra}/>'
+def kt(pairs, attr):
+    return (f'<animate attributeName="{attr}" dur="{T:.0f}s" repeatCount="indefinite" keyTimes="{";".join(f"{a / T:.4f}" for a, _ in pairs)}" '
+            f'values="{";".join(str(v) for _, v in pairs)}"/>')
 
 def build(theme):
     if theme == "dark":
-        bg, fg, mut, sea, blues, golds, acc = "#0d1117", "#e6edf3", "#8b949e", "#30363d", ["#1f6feb", "#388bfd", "#79c0ff"], ["#9e6a03", "#bb8009", "#d29922"], "#58a6ff"
+        bg, fg, mut, pitch, body, joint, acc, samples, real = "#0d1117", "#e6edf3", "#8b949e", "#8b949e", "#58a6ff", "#e6edf3", "#58a6ff", ["#79c0ff", "#d2a8ff", "#56d4dd", "#a5d6ff", "#bc8cff"], "#ffd33d"
     else:
-        bg, fg, mut, sea, blues, golds, acc = "#ffffff", "#1f2328", "#59636e", "#d0d7de", ["#0550ae", "#0969da", "#54aeff"], ["#6b3d00", "#7d4e00", "#9a6700"], "#0969da"
-    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="t"><title id="t">Ahmadou Aidara. Generative models and 3D/4D vision. Azur crosses the sea by optimal transport and becomes Asmar.</title>']
-    o.append(f'<defs><linearGradient id="fl" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".43" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff"/><stop offset=".96" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="mk" maskUnits="userSpaceOnUse" x="0" y="0" width="{W}" height="{H}"><rect width="{W}" height="{H}" fill="url(#fl)"/></mask><clipPath id="cl"><rect width="{W}" height="{H}" rx="12"/></clipPath></defs>')
-    o.append(f'<rect width="{W}" height="{H}" rx="12" fill="{bg}"/><g clip-path="url(#cl)"><g mask="url(#mk)">')
-    # the sea between the two shores
-    for k, yb in enumerate([200, 211, 222]):
-        vals = []
-        for t in times:
-            ph = 2 * math.pi * t / T * 2 + k
-            vals.append("M440 " + fi(yb) + "".join(f"L{x} {fi(yb + 3 * math.sin(x / 26 + ph))}" for x in range(450, 881, 10)))
-        o.append(f'<path d="{vals[0]}" fill="none" stroke="{sea}" stroke-width="1.2" opacity="{.9 - .25 * k:.2f}">{anim("d", vals)}</path>')
-    serif = "'Iowan Old Style',Charter,Georgia,serif"
-    for P0 in (X, Y):
-        ghost = "".join(f"M{fi(x)} {fi(y)}h0" for x, y in P0[::3])
-        o.append(f'<path d="{ghost}" stroke="{mut}" stroke-width="1.6" stroke-linecap="round" opacity=".18"/>')
-    frames = [(s_of(t), pos(s_of(t), t)) for t in times]
-    lines = rng.choice(N, 40, replace=False)
-    lv = ["".join(f"M{fi(X[i,0])} {fi(X[i,1])}L{fi(P[i,0])} {fi(P[i,1])}" for i in lines) for _, P in frames]
-    lo = [f"{0.45 * math.sin(math.pi * s):.2f}" for s, _ in frames]
-    o.append(f'<path d="{lv[0]}" stroke="{mut}" stroke-width=".6" opacity="0">{anim("d", lv)}{anim("opacity", lo)}</path>')
-    for g in range(3):
-        idx = np.where(grp == g)[0]
-        vals = ["".join(f"M{fi(P[i,0])} {fi(P[i,1])}h0" for i in idx) for _, P in frames]
-        cols = [lerp_col(blues[g], golds[g], s) for s, _ in frames]
-        o.append(f'<path d="{vals[0]}" stroke="{cols[0]}" stroke-width="2" stroke-linecap="round">{anim("d", vals)}{anim("stroke", cols)}</path>')
+        bg, fg, mut, pitch, body, joint, acc, samples, real = "#ffffff", "#1f2328", "#59636e", "#59636e", "#0969da", "#1f2328", "#0969da", ["#218bff", "#8250df", "#1b7c83", "#54aeff", "#a475f9"], "#bf8700"
+    times = [T * i / NF for i in range(NF + 1)]
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="t"><title id="t">Ahmadou Aidara. Generative models and 3D/4D vision.</title>',
+         f'<defs><linearGradient id="fl" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".42" stop-color="#fff" stop-opacity="0"/><stop offset=".52" stop-color="#fff"/><stop offset=".97" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>'
+         f'<mask id="mk" maskUnits="userSpaceOnUse" x="0" y="0" width="{W}" height="{H}"><rect width="{W}" height="{H}" fill="url(#fl)"/></mask><clipPath id="cl"><rect width="{W}" height="{H}" rx="12"/></clipPath>'
+         f'<filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>',
+         f'<rect width="{W}" height="{H}" rx="12" fill="{bg}"/><g clip-path="url(#cl)"><g mask="url(#mk)">']
+    o.append(f'<path d="{"".join(lines)}" fill="none" stroke="{pitch}" stroke-width="1.1" opacity=".55" stroke-linejoin="round"/>')
+    o.append(f'<circle cx="{spot[0]:.1f}" cy="{spot[1]:.1f}" r="1.6" fill="{pitch}" opacity=".6"/>')
+    # net, bulging when the ball arrives
+    nets = [net(0.0), net(0.0), net(0.9), net(0.25), net(0.0), net(0.0)]
+    TG = 2 * TAKE + R_KICK + 1.3; tk = [0, TG - 0.05, TG + 0.15, TG + 0.5, TG + 0.9, T]
+    o.append(f'<path d="{nets[0]}" fill="none" stroke="{pitch}" stroke-width=".6" opacity=".45">'
+             f'<animate attributeName="d" dur="{T:.0f}s" repeatCount="indefinite" keyTimes="{";".join(f"{a / T:.4f}" for a in tk)}" values="{";".join(nets)}"/></path>')
+    o.append(f'<path d="{goal_front}" fill="none" stroke="{fg}" stroke-width="2.2" stroke-linejoin="round" opacity=".9"/>')
+    # sampled futures, drawn before each kick; only in the third take does the real shot follow one of them
+    u = np.linspace(0, 1, 40)
+    for i, sh_ in enumerate(shots):
+        d = path(sh_(u)); last = i == len(shots) - 1; col = samples[i % len(samples)]
+        pairs = [(0, 0)]
+        for k in range(3):
+            t0 = k * TAKE + 1.3 + 0.28 * i; kk = k * TAKE + R_KICK
+            keep = .9 if (k == 2 and last) else .15
+            pairs += [(t0, 0), (t0 + .2, .8), (kk, .8), (kk + .4, keep), (k * TAKE + 5.4, 0)]
+        pairs.append((T, 0))
+        o.append(f'<path d="{d}" fill="none" stroke="{col}" stroke-width="1.2" stroke-dasharray="1 4" stroke-linecap="round" opacity="0">' + kt(pairs, "opacity") + "</path>")
+        e = proj(sh_(np.array([1.0])))[0]
+        o.append(f'<circle cx="{e[0]:.1f}" cy="{e[1]:.1f}" r="2.4" fill="{col}" opacity="0">' + kt(pairs, "opacity") + "</circle>")
+    # the actual path of the ball in take 3, in gold
+    o.append(f'<path d="{path(REAL(u))}" fill="none" stroke="{real}" stroke-width="1.8" stroke-dasharray="1 4" stroke-linecap="round" opacity="0">'
+             + kt([(0, 0), (2 * TAKE + R_KICK, 0), (2 * TAKE + R_KICK + .3, .95), (2 * TAKE + 5.3, .6), (2 * TAKE + 5.7, 0), (T, 0)], "opacity") + "</path>")
+    # player and ball
+    bv, jv, hx, hy, bx, by, br, sx, sy = [], [], [], [], [], [], [], [], []
+    for t in times:
+        bones, joints, head, ball, _ = state(t)
+        bv.append("".join("M{:.1f} {:.1f}L{:.1f} {:.1f}".format(*proj(a)[0], *proj(b)[0]) for a, b in bones))
+        jv.append("".join("M{:.1f} {:.1f}h0".format(*proj(j)[0]) for j in joints))
+        h = proj(head)[0]; hx.append(fmt(h[0])); hy.append(fmt(h[1]))
+        q = proj(ball)[0]; g = proj(ball * np.array([1, 0, 1]))[0]; z = (ball - EYE) @ fw
+        bx.append(fmt(q[0])); by.append(fmt(q[1])); br.append(fmt(max(1.6, 0.11 * F / z))); sx.append(fmt(g[0])); sy.append(fmt(g[1]))
+    op = []
+    for k in range(3):
+        op += [(k * TAKE, 0), (k * TAKE + .3, 1), (k * TAKE + 5.6, 1), (k * TAKE + 5.95, 0)]
+    op.append((T, 0))
+    o.append(f'<g filter="url(#glow)">{kt(op, "opacity")}<path d="{bv[0]}" stroke="{body}" stroke-width="2.6" stroke-linecap="round" fill="none">{anim("d", bv)}</path>'
+             f'<circle r="5" fill="none" stroke="{body}" stroke-width="2.2" cx="{hx[0]}" cy="{hy[0]}">{anim("cx", hx)}{anim("cy", hy)}</circle></g>')
+    o.append(f'<path d="{jv[0]}" stroke="{joint}" stroke-width="3" stroke-linecap="round">{anim("d", jv)}{kt(op, "opacity")}</path>')
+    o.append(f'<ellipse rx="4" ry="1.3" fill="{mut}" opacity=".4" cx="{sx[0]}" cy="{sy[0]}">{anim("cx", sx)}{anim("cy", sy)}{kt(op, "opacity")}</ellipse>')
+    o.append(f'<circle fill="{fg}" stroke="{bg}" stroke-width=".8" cx="{bx[0]}" cy="{by[0]}" r="{br[0]}">{anim("cx", bx)}{anim("cy", by)}{anim("r", br)}{kt(op, "opacity")}</circle>')
     o.append('</g></g>')
     font = "-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif"
-    o.append(f'<g font-family="{font}"><text x="44" y="104" fill="{fg}" font-size="34" font-weight="600" letter-spacing="-.5">Ahmadou Aidara</text>')
-    o.append(f'<text x="46" y="136" fill="{mut}" font-size="15">École des Ponts · MVA, ENS Paris-Saclay</text>')
-    o.append(f'<text x="46" y="160" fill="{acc}" font-size="15">Generative models · 3D/4D vision</text></g>')
-    o.append('</svg>')
+    o.append(f'<g font-family="{font}"><text x="44" y="104" fill="{fg}" font-size="34" font-weight="600" letter-spacing="-.5">Ahmadou Aidara</text>'
+             f'<text x="46" y="136" fill="{mut}" font-size="15">École des Ponts · MVA, ENS Paris-Saclay</text>'
+             f'<text x="46" y="160" fill="{acc}" font-size="15">Generative models · 3D/4D vision</text></g></svg>')
     return "".join(o)
 
 for th in ("dark", "light"):
-    open(f"{sys.argv[1]}/banner-sea-{th}.svg", "w").write(build(th))
+    open(f"{sys.argv[1]}/banner-foot-{th}.svg", "w").write(build(th))

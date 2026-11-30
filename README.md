@@ -1,7 +1,7 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-sea-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/banner-sea-light.svg">
-  <img src="assets/banner-sea-light.svg" width="100%" alt="Ahmadou Aidara, École des Ponts and MVA. Generative models and 3D/4D vision. Azur crosses the sea by optimal transport and becomes Asmar.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-foot-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/banner-foot-light.svg">
+  <img src="assets/banner-foot-light.svg" width="100%" alt="Ahmadou Aidara, École des Ponts and MVA. Generative models and 3D/4D vision. A player runs up to a penalty kick while possible shots are sampled: he slips, then misses the ball, then scores in the top corner.">
 </picture>
 
 <!-- Links (CV, LinkedIn, email) go here once provided. -->
