@@ -87,7 +87,7 @@ def build(theme):
     for P0, cx_, nm in ((X, AZ, "Azur"), (Y, AS, "Asmar")):
         ghost = "".join(f"M{fi(x)} {fi(y)}h0" for x, y in P0[::3])
         o.append(f'<path d="{ghost}" stroke="{mut}" stroke-width="1.6" stroke-linecap="round" opacity=".18"/>')
-        o.append(f'<text x="{cx_:.0f}" y="40" text-anchor="middle" font-family="{serif}" font-style="italic" font-size="13" fill="{mut}">{nm}</text>')
+        o.append(f'<text x="{cx_:.0f}" y="38" text-anchor="middle" font-family="{serif}" font-style="italic" font-size="17" font-weight="600" fill="{blues[1] if nm == "Azur" else golds[2]}">{nm}</text>')
     frames = [(s_of(t), pos(s_of(t), t)) for t in times]
     lines = rng.choice(N, 40, replace=False)
     lv = ["".join(f"M{fi(X[i,0])} {fi(X[i,1])}L{fi(P[i,0])} {fi(P[i,1])}" for i in lines) for _, P in frames]
