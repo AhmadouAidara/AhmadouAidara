@@ -106,4 +106,4 @@ def build(theme):
     return "".join(o)
 
 for th in ("dark", "light"):
-    open(f"{sys.argv[1]}/banner-{th}.svg", "w").write(build(th))
+    open(f"{sys.argv[1]}/banner-sea-{th}.svg", "w").write(build(th))
